@@ -164,6 +164,13 @@ std::string applyTokens(std::string tpl, const GeneratorConfig& cfg) {
 // 3. TEMPLATE WORKFLOW GITHUB ACTIONS, GRADLE, PYTHON ASSET HELPER & XML
 // ============================================================================
 
+const char* TPL_GITIGNORE = R"CBTGEN(# Folder hasil generate lokal (tidak perlu di-upload ke GitHub)
+android_project/
+apk_gen
+apk_gen.exe
+*.apk
+)CBTGEN";
+
 const char* TPL_GITHUB_WORKFLOW = R"CBTGEN(name: Build APK CBT-Pengawas (1-Step)
 
 on:
@@ -198,7 +205,7 @@ jobs:
             --version-name "{{VERSION_NAME}}" \
             --version-code "{{VERSION_CODE}}"
 
-      - name: Optimasi resolusi Ikon & Splash Screen
+      - name: Optimasi & kompresi Ikon & Splash Screen
         run: |
           cd android_project
           python3 prepare_assets.py .. || true
@@ -209,13 +216,22 @@ jobs:
           distribution: 'temurin'
           java-version: '17'
 
-      - name: Setup Android SDK
-        uses: android-actions/setup-android@v3
-
-      - name: Install Platform 34 & Build-Tools 34.0.0
+      - name: Siapkan Android SDK 34 & Build-Tools (Native)
         run: |
-          yes | sdkmanager --licenses > /dev/null 2>&1 || true
-          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+          SDK_DIR="${ANDROID_HOME:-${ANDROID_SDK_ROOT:-/usr/local/lib/android/sdk}}"
+          echo "ANDROID_HOME=$SDK_DIR" >> "$GITHUB_ENV"
+          echo "ANDROID_SDK_ROOT=$SDK_DIR" >> "$GITHUB_ENV"
+          SDKMANAGER=$(find "$SDK_DIR/cmdline-tools" -type f -name sdkmanager 2>/dev/null | sort -V | tail -n 1)
+          if [ -z "$SDKMANAGER" ]; then
+            SDKMANAGER=$(command -v sdkmanager || true)
+          fi
+          if [ -z "$SDKMANAGER" ]; then
+            echo "[ERROR] sdkmanager tidak ditemukan di $SDK_DIR"
+            exit 1
+          fi
+          echo "[OK] Menggunakan sdkmanager: $SDKMANAGER"
+          yes | "$SDKMANAGER" --sdk_root="$SDK_DIR" --licenses > /dev/null 2>&1 || true
+          "$SDKMANAGER" --sdk_root="$SDK_DIR" "platforms;android-34" "build-tools;34.0.0" "platform-tools"
 
       - name: Setup Gradle 8.7
         uses: gradle/actions/setup-gradle@v4
@@ -253,9 +269,9 @@ jobs:
 
 const char* TPL_PREPARE_ASSETS_PY = R"CBTGEN(#!/usr/bin/env python3
 """
-Helper opsional untuk merender multi-density launcher icon (mdpi..xxxhdpi),
+Helper untuk merender multi-density launcher icon (mdpi..xxxhdpi),
 adaptive icon foreground (safe-zone padding agar tidak terpotong di Android 8-15),
-dan mengoptimalkan splash.png tanpa mengurangi ketajaman.
+dan mengompresi splash.png menjadi JPEG berkualitas tinggi agar ukuran APK sangat ramping.
 """
 import os
 import sys
@@ -298,7 +314,6 @@ def make_square_icon(src_img, size, pad_ratio=0.10, circular=False, bg=(255, 255
 if os.path.isfile(ico_path):
     try:
         src = Image.open(ico_path).convert("RGBA")
-        # Crop pinggiran transparan berlebih agar ikon tampil proporsional
         bbox = src.getbbox()
         if bbox:
             src = src.crop(bbox)
@@ -320,33 +335,33 @@ if os.path.isfile(ico_path):
                 os.path.join(out_dir, "ic_launcher_round.png"), "PNG", optimize=True
             )
 
-        # Adaptive icon foreground (432x432 dengan safe zone 62%)
         nodpi_dir = os.path.join(res_dir, "drawable-nodpi")
         os.makedirs(nodpi_dir, exist_ok=True)
-        fg = Image.new("RGBA", (432, 432), (0, 0, 0, 0))
+        fg = Image.new("RGBA", (324, 324), (0, 0, 0, 0))
         scaled = src.copy()
-        scaled.thumbnail((272, 272), Image.Resampling.LANCZOS)
-        fg.alpha_composite(scaled, ((432 - scaled.width) // 2, (432 - scaled.height) // 2))
+        scaled.thumbnail((204, 204), Image.Resampling.LANCZOS)
+        fg.alpha_composite(scaled, ((324 - scaled.width) // 2, (324 - scaled.height) // 2))
         fg.save(os.path.join(nodpi_dir, "ic_launcher_fg.png"), "PNG", optimize=True)
 
-        # Large icon untuk notifikasi Android
-        notif = make_square_icon(src, 256, pad_ratio=0.08, circular=False)
+        notif = make_square_icon(src, 192, pad_ratio=0.08, circular=False)
         notif.save(os.path.join(nodpi_dir, "app_logo.png"), "PNG", optimize=True)
-        print("[OK] Ikon multi-density, adaptive foreground, dan app_logo.png selesai dirender.")
+        print("[OK] Ikon multi-density, adaptive foreground, dan app_logo.png selesai dioptimasi.")
     except Exception as e:
         print(f"[WARN] Gagal memproses ico.png dengan Pillow: {e}")
 
 if os.path.isfile(splash_path):
     try:
-        sp = Image.open(splash_path).convert("RGBA")
-        # Batasi lebar maks 1200px agar ukuran APK tetap ramping namun sangat tajam
-        if sp.width > 1200:
-            ratio = 1200.0 / sp.width
-            sp = sp.resize((1200, int(sp.height * ratio)), Image.Resampling.LANCZOS)
+        sp = Image.open(splash_path).convert("RGB")
+        if sp.width > 1080:
+            ratio = 1080.0 / sp.width
+            sp = sp.resize((1080, int(sp.height * ratio)), Image.Resampling.LANCZOS)
         nodpi_dir = os.path.join(res_dir, "drawable-nodpi")
         os.makedirs(nodpi_dir, exist_ok=True)
-        sp.save(os.path.join(nodpi_dir, "splash_bg.png"), "PNG", optimize=True)
-        print("[OK] splash_bg.png selesai dioptimasi.")
+        png_old = os.path.join(nodpi_dir, "splash_bg.png")
+        if os.path.exists(png_old):
+            os.remove(png_old)
+        sp.save(os.path.join(nodpi_dir, "splash_bg.jpg"), "JPEG", quality=86, optimize=True)
+        print("[OK] splash_bg.jpg selesai dikompresi (ukuran ramping & tetap tajam).")
     except Exception as e:
         print(f"[WARN] Gagal memproses splash.png dengan Pillow: {e}")
 )CBTGEN";
@@ -1068,7 +1083,6 @@ public class WebCacheManager {
                 );
             }
 
-            // Simpan ETag/Last-Modified terbaru bila sebelumnya kosong
             if (!newEtag.isEmpty()) prefs.setCachedHtmlEtag(newEtag);
             if (!newLastMod.isEmpty()) prefs.setCachedHtmlLastMod(newLastMod);
             return new UpdateResult(
@@ -1277,7 +1291,6 @@ public class NotificationHelper {
                 .setContentType(AudioAttributes.CONTENT_TYPE_SONIFICATION)
                 .build();
 
-        // Channel Pelanggaran
         NotificationChannel chViol = new NotificationChannel(
                 AppConfig.CHANNEL_VIOLATION, "Pelanggaran Ujian", NotificationManager.IMPORTANCE_HIGH);
         chViol.setDescription("Peringatan saat peserta melakukan pelanggaran 1x atau lebih / terkunci.");
@@ -1287,7 +1300,6 @@ public class NotificationHelper {
         chViol.setSound(soundUri, audioAttr);
         nm.createNotificationChannel(chViol);
 
-        // Channel Token Baru
         NotificationChannel chTok = new NotificationChannel(
                 AppConfig.CHANNEL_TOKEN, "Token Ujian Baru", NotificationManager.IMPORTANCE_HIGH);
         chTok.setDescription("Pemberitahuan saat token ujian mengalami rotasi baru.");
@@ -1297,7 +1309,6 @@ public class NotificationHelper {
         chTok.setSound(soundUri, audioAttr);
         nm.createNotificationChannel(chTok);
 
-        // Channel Pengingat Ujian Akan Mulai
         NotificationChannel chStart = new NotificationChannel(
                 AppConfig.CHANNEL_EXAM_START, "Pengingat Ujian Mulai", NotificationManager.IMPORTANCE_HIGH);
         chStart.setDescription("Pengingat sebelum jadwal sesi/ujian dimulai.");
@@ -1307,7 +1318,6 @@ public class NotificationHelper {
         chStart.setSound(soundUri, audioAttr);
         nm.createNotificationChannel(chStart);
 
-        // Channel Tukar Ruang / Oper Tugas
         NotificationChannel chSwap = new NotificationChannel(
                 AppConfig.CHANNEL_SWAP, "Tukar Ruang & Sesi", NotificationManager.IMPORTANCE_HIGH);
         chSwap.setDescription("Permintaan tukar ruang atau oper tugas dari rekan pengawas.");
@@ -1317,7 +1327,6 @@ public class NotificationHelper {
         chSwap.setSound(soundUri, audioAttr);
         nm.createNotificationChannel(chSwap);
 
-        // Channel Foreground Service
         NotificationChannel chSvc = new NotificationChannel(
                 AppConfig.CHANNEL_SERVICE, "Status Pemantauan Latar Belakang", NotificationManager.IMPORTANCE_LOW);
         chSvc.setDescription("Menjaga aplikasi tetap memantau pelanggaran, token & jadwal di belakang layar.");
@@ -1408,7 +1417,6 @@ public class NotificationHelper {
             NotificationManager nm = (NotificationManager) ctx.getSystemService(Context.NOTIFICATION_SERVICE);
             if (nm != null) nm.notify(id, notif);
         } catch (SecurityException ignored) {
-            // Izin POST_NOTIFICATIONS belum diberikan di Android 13+
         } catch (Exception ignored) {}
     }
 
@@ -1517,8 +1525,6 @@ import java.util.TimeZone;
  * Mesin analisis payload /api/proctor/live yang dipakai bersama oleh:
  *  - WebView foreground bridge (respon < 1 detik), dan
  *  - ProctorMonitorService background polling.
- *
- * Thread-safe & melakukan deduplikasi persisten agar notifikasi tidak dobel.
  */
 public class LiveEventAnalyzer {
 
@@ -1529,14 +1535,11 @@ public class LiveEventAnalyzer {
         synchronized (LOCK) {
             try {
                 JSONObject root = new JSONObject(jsonPayload);
-                // Jika respon delta "changed: false", cukup periksa token & lewati array kosong
                 boolean changed = root.optBoolean("changed", true);
                 PrefsManager prefs = new PrefsManager(ctx);
 
-                // 1. CEK TOKEN UJIAN BARU
                 checkTokenChange(ctx, prefs, root.optJSONObject("tokenInfo"));
 
-                // 2. CEK PERMINTAAN TUKAR RUANG / OPER TUGAS
                 if (root.has("pendingSwapIncomingCount")) {
                     int swapCount = Math.max(0, root.optInt("pendingSwapIncomingCount", 0));
                     int lastSwap = prefs.getLastSwapIncomingCount();
@@ -1549,10 +1552,7 @@ public class LiveEventAnalyzer {
                 long nowMs = root.optLong("serverEpochMs", System.currentTimeMillis());
 
                 if (changed) {
-                    // 3. CEK PELANGGARAN (>= threshold yang diatur pengguna)
                     checkViolations(ctx, prefs, root.optJSONArray("sessions"));
-
-                    // 4. CEK PENGINGAT UJIAN AKAN MULAI
                     checkUpcomingExams(ctx, prefs, root.optJSONObject("roomScope"),
                             root.optJSONArray("examsMeta"), nowMs);
                 }
@@ -1635,7 +1635,6 @@ public class LiveEventAnalyzer {
                 continue;
             }
 
-            // Cek siswa baru terkunci (SUSPENDED)
             if (isSusp && !wasSusp && suspOn) {
                 String title = "Siswa Terkunci Pelanggaran!";
                 String body = nama + " (" + kelas + ") • " + mapel + " • " + viol + "x pelanggaran. Log: " + lastLog;
@@ -1677,7 +1676,6 @@ public class LiveEventAnalyzer {
             }
         }
 
-        // Batasi ukuran map agar SharedPreferences tetap ramping
         trimIntMap(violMap, 400);
         trimBoolMap(suspMap, 400);
         prefs.setNotifiedViolationsJson(saveIntMap(violMap));
@@ -1699,7 +1697,6 @@ public class LiveEventAnalyzer {
         List<SlotCandidate> candidates = new ArrayList<>();
         Set<String> seenSlotKeys = new HashSet<>();
 
-        // Sumber 1: Jadwal ruang mengawas pribadi hari ini (paling akurat untuk pengawas)
         if (roomScope != null) {
             JSONArray mySlots = roomScope.optJSONArray("myTodaySlots");
             if (mySlots != null) {
@@ -1739,7 +1736,6 @@ public class LiveEventAnalyzer {
             }
         }
 
-        // Sumber 2: Jadwal paket soal (berguna untuk Admin atau pengawas tanpa batas ruang)
         if (candidates.isEmpty() && examsMeta != null) {
             for (int i = 0; i < examsMeta.length(); i++) {
                 JSONObject ex = examsMeta.optJSONObject(i);
@@ -1766,7 +1762,6 @@ public class LiveEventAnalyzer {
             if (startMs <= 0) continue;
             long diffSec = (startMs - nowMs) / 1000L;
 
-            // Pengingat X menit sebelum mulai
             String soonKey = "SOON|" + c.key + "|" + leadMin;
             if (diffSec > 0 && diffSec <= leadSec && !Boolean.TRUE.equals(notifiedMap.get(soonKey))) {
                 long minsLeft = Math.max(1, (long) Math.ceil(diffSec / 60.0));
@@ -1782,7 +1777,6 @@ public class LiveEventAnalyzer {
                 changed = true;
             }
 
-            // Notif tepat saat waktu mulai tiba (jendela -90..0 detik)
             String nowKey = "NOW|" + c.key;
             if (nowOn && diffSec <= 0 && diffSec >= -90 && !Boolean.TRUE.equals(notifiedMap.get(nowKey))) {
                 String title = "Ujian Dimulai Sekarang!";
@@ -2001,8 +1995,6 @@ public class ProctorMonitorService extends Service {
 
         int interval = new PrefsManager(this).getPollIntervalSec();
         pollTask = scheduler.scheduleWithFixedDelay(this::pollServerOnce, 2, interval, TimeUnit.SECONDS);
-
-        // Auto-cek pembaruan pengawas.html setiap 10 menit di latar belakang
         updateTask = scheduler.scheduleWithFixedDelay(this::checkHtmlUpdateSilently, 10, 10, TimeUnit.MINUTES);
     }
 
@@ -2142,8 +2134,6 @@ import android.graphics.Typeface;
 import android.graphics.drawable.GradientDrawable;
 import android.text.InputType;
 import android.util.TypedValue;
-import android.view.Gravity;
-import android.view.View;
 import android.view.ViewGroup;
 import android.widget.ArrayAdapter;
 import android.widget.Button;
@@ -2157,8 +2147,6 @@ import android.widget.Toast;
 
 /**
  * Dialog pengaturan native lengkap bertema oranye CBT-Pengawas.
- * Semua parameter notifikasi, getar, pengingat ujian, server & cache HTML
- * dapat diatur langsung dari ponsel.
  */
 public class SettingsDialogHelper {
 
@@ -2285,7 +2273,6 @@ public class SettingsDialogHelper {
         root.setPadding(pad, pad, pad, pad);
         scroll.addView(root);
 
-        // Header informasi
         TextView hdrSub = new TextView(act);
         hdrSub.setText("Atur notifikasi, getar perangkat, pengingat ujian, dan penyimpanan lokal pengawas.html.");
         hdrSub.setTextSize(12.5f);
@@ -2293,7 +2280,6 @@ public class SettingsDialogHelper {
         hdrSub.setPadding(0, 0, 0, dp(act, 10));
         root.addView(hdrSub);
 
-        // ----- KARTU 1: NOTIFIKASI PELANGGARAN -----
         LinearLayout cardViol = makeCard(act, "1. Notifikasi & Getar Pelanggaran");
         CheckBox cbViolNotif = makeCheck(act, "Aktifkan Notifikasi Pelanggaran", prefs.isNotifViolationEnabled());
         CheckBox cbViolVib = makeCheck(act, "Aktifkan Getar Perangkat", prefs.isVibrateViolationEnabled());
@@ -2323,7 +2309,6 @@ public class SettingsDialogHelper {
         cardViol.addView(btnTestViol);
         root.addView(cardViol);
 
-        // ----- KARTU 2: NOTIFIKASI TOKEN BARU -----
         LinearLayout cardTok = makeCard(act, "2. Notifikasi & Getar Token Baru");
         CheckBox cbTokNotif = makeCheck(act, "Aktifkan Notifikasi Saat Token Baru Muncul", prefs.isNotifTokenEnabled());
         CheckBox cbTokVib = makeCheck(act, "Aktifkan Getar Saat Token Berganti", prefs.isVibrateTokenEnabled());
@@ -2342,7 +2327,6 @@ public class SettingsDialogHelper {
         cardTok.addView(btnTestTok);
         root.addView(cardTok);
 )CBTGEN" R"CBTGEN(
-        // ----- KARTU 3: PENGINGAT UJIAN AKAN MULAI -----
         LinearLayout cardStart = makeCard(act, "3. Pengingat Ujian Akan Dimulai");
         CheckBox cbStartNotif = makeCheck(act, "Aktifkan Notifikasi Ujian Akan Mulai", prefs.isNotifExamStartEnabled());
         CheckBox cbStartVib = makeCheck(act, "Aktifkan Getar Pengingat Ujian", prefs.isVibrateExamStartEnabled());
@@ -2369,7 +2353,6 @@ public class SettingsDialogHelper {
         cardStart.addView(btnTestStart);
         root.addView(cardStart);
 
-        // ----- KARTU 4: PEMANTAUAN UMUM -----
         LinearLayout cardGen = makeCard(act, "4. Pemantauan & Tampilan");
         CheckBox cbBg = makeCheck(act, "Pantau terus di latar belakang (walau diminimize)", prefs.isBgServiceEnabled());
         CheckBox cbSound = makeCheck(act, "Bunyi notifikasi aktif (jika didukung channel OS)", prefs.isNotifSoundEnabled());
@@ -2384,7 +2367,6 @@ public class SettingsDialogHelper {
         cardGen.addView(etInterval);
         root.addView(cardGen);
 
-        // ----- KARTU 5: SERVER & CACHE STORAGE pengawas.html -----
         LinearLayout cardCache = makeCard(act, "5. Server & Storage pengawas.html");
         EditText etServer = new EditText(act);
         etServer.setText(prefs.getServerUrl());
@@ -2543,11 +2525,7 @@ import java.util.concurrent.ExecutorService;
 import java.util.concurrent.Executors;
 
 /**
- * Activity utama CBT-Pengawas:
- *  1. Splash Screen (splash.png) + progres loading real-time ke server.
- *  2. WebView dengan storage interception pengawas.html & auto-update online.
- *  3. Bridge JS <-> Native (sesi login, analisis pelanggaran/token/jadwal <1 dtk, cetak PDF).
- *  4. Tombol gear mengambang (draggable) untuk membuka pengaturan notifikasi & getar.
+ * Activity utama CBT-Pengawas.
  */
 public class MainActivity extends Activity {
 
@@ -2588,33 +2566,27 @@ public class MainActivity extends Activity {
             getWindow().setStatusBarColor(Color.parseColor("#E04A00"));
         }
 
-        // Susun layout utama secara programatik (WebView + Banner Update + Tombol Gear + Splash)
         FrameLayout root = new FrameLayout(this);
         root.setLayoutParams(new ViewGroup.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
 
-        // 1. WebView
         webView = new WebView(this);
         webView.setLayoutParams(new FrameLayout.LayoutParams(
                 ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
         configureWebView();
         root.addView(webView);
 
-        // 2. Banner Update Otomatis di atas layar (tersembunyi sampai ada versi baru)
         updateBanner = buildUpdateBanner();
         root.addView(updateBanner);
 
-        // 3. Tombol Gear Mengambang (draggable) untuk Pengaturan Notifikasi & Cache
         floatingSettingsBtn = buildFloatingSettingsButton();
         root.addView(floatingSettingsBtn);
 
-        // 4. Splash Screen Fullscreen (splash.png) + Loading Bar ke server
         splashOverlay = buildSplashOverlay();
         root.addView(splashOverlay);
 
         setContentView(root);
 
-        // Daftar broadcast jika sesi expired di service background
         expiredReceiver = new BroadcastReceiver() {
             @Override
             public void onReceive(Context context, Intent intent) {
@@ -2728,7 +2700,6 @@ public class MainActivity extends Activity {
         btn.setLayoutParams(lp);
         btn.setVisibility(prefs.isShowFloatingSettingsBtn() ? View.VISIBLE : View.GONE);
 
-        // Terapkan posisi terakhir bila pernah digeser pengguna
         float savedX = prefs.getFloatingBtnX();
         float savedY = prefs.getFloatingBtnY();
         if (savedX >= 0 && savedY >= 0) {
@@ -2738,8 +2709,7 @@ public class MainActivity extends Activity {
             });
         }
 
-        // Dukungan drag bebas + deteksi klik
-        final float[] dragState = new float[4]; // dX, dY, downRawX, downRawY
+        final float[] dragState = new float[4];
         btn.setOnTouchListener((v, ev) -> {
             switch (ev.getActionMasked()) {
                 case MotionEvent.ACTION_DOWN:
@@ -2785,7 +2755,6 @@ public class MainActivity extends Activity {
         img.setScaleType(ImageView.ScaleType.CENTER_CROP);
         overlay.addView(img);
 
-        // Panel loading tipis tepat di ruang kosong antara subtitle & footer copyright
         LinearLayout panel = new LinearLayout(this);
         panel.setOrientation(LinearLayout.VERTICAL);
         panel.setGravity(Gravity.CENTER_HORIZONTAL);
@@ -2911,7 +2880,6 @@ public class MainActivity extends Activity {
     }
 
     private void runStartupSequence() {
-        // Timeout pengaman: jangan sampai splash macet bila jaringan lambat/offline
         mainHandler.postDelayed(this::dismissSplashWithMinDelay, 8000);
 
         bgExecutor.execute(() -> {
@@ -3101,7 +3069,6 @@ public class MainActivity extends Activity {
             return;
         }
         if (backPressedOnce) {
-            // Minimize aplikasi agar Foreground Service tetap memantau di latar belakang
             moveTaskToBack(true);
             return;
         }
@@ -3251,22 +3218,16 @@ void generateProject(const GeneratorConfig& cfg) {
     writeTextFile(javaDir / "MainActivity.java", applyTokens(TPL_MAIN_ACTIVITY_JAVA, cfg));
     std::cout << "[OK] 10 file Java (WebView Cache, Notif, Getar, Service, Settings) dibuat.\n";
 
-    // 4. Salin Ikon (ico.png) ke semua density mipmap + adaptive foreground + large icon
+    // 4. Salin Ikon (hemat ukuran: cukup xxxhdpi + adaptive fg + large icon, lalu prepare_assets.py merender density kecil)
     fs::path icoSrc(cfg.iconPath);
     if (fs::exists(icoSrc) && fs::is_regular_file(icoSrc)) {
-        const std::vector<std::string> densities = {
-            "mipmap-mdpi", "mipmap-hdpi", "mipmap-xhdpi", "mipmap-xxhdpi", "mipmap-xxxhdpi"
-        };
-        for (const auto& d : densities) {
-            copyBinaryFile(icoSrc, resDir / d / "ic_launcher.png");
-            copyBinaryFile(icoSrc, resDir / d / "ic_launcher_round.png");
-        }
+        copyBinaryFile(icoSrc, resDir / "mipmap-xxxhdpi" / "ic_launcher.png");
+        copyBinaryFile(icoSrc, resDir / "mipmap-xxxhdpi" / "ic_launcher_round.png");
         copyBinaryFile(icoSrc, resDir / "drawable-nodpi" / "ic_launcher_fg.png");
         copyBinaryFile(icoSrc, resDir / "drawable-nodpi" / "app_logo.png");
         std::cout << "[OK] Ikon dipasang dari " << icoSrc.string()
                   << " (" << inspectPngInfo(icoSrc) << ").\n";
     } else {
-        // Fallback aman agar resource compiler tidak gagal
         writeTextFile(resDir / "drawable" / "ic_launcher_fg.xml", TPL_IC_STAT_CBT);
         writeTextFile(resDir / "drawable" / "app_logo.xml", TPL_IC_STAT_CBT);
         std::cout << "[WARN] File ikon '" << cfg.iconPath
@@ -3297,18 +3258,20 @@ void generateProject(const GeneratorConfig& cfg) {
                   << "' belum ditemukan — memakai halaman auto-sync cadangan.\n";
     }
 
-    // 7. Buat Workflow GitHub Actions 1-Step (.github/workflows/build-apk.yml)
+    // 7. Buat Workflow GitHub Actions 1-Step & .gitignore
     if (cfg.generateWorkflow) {
         writeTextFile(cfg.workflowPath, applyTokens(TPL_GITHUB_WORKFLOW, cfg));
+        if (!fs::exists(".gitignore")) {
+            writeTextFile(".gitignore", TPL_GITIGNORE);
+        }
         std::cout << "[OK] Workflow GitHub Actions dibuat di " << cfg.workflowPath << "\n";
     }
 
     std::cout << "==========================================================\n";
     std::cout << "  SELESAI! Proyek siap di-build menjadi APK di GitHub.\n";
-    std::cout << "  Langkah push ke GitHub:\n";
-    std::cout << "    1) Upload: cbt_pengawas_apk_generator.cpp, ico.png,\n";
-    std::cout << "       splash.png, pengawas.html, dan .github/workflows/build-apk.yml\n";
-    std::cout << "    2) Push ke branch main -> GitHub Actions otomatis build APK!\n";
+    std::cout << "  Langkah push ke GitHub (cukup 5 file saja, JANGAN upload android_project/):\n";
+    std::cout << "    cbt_pengawas_apk_generator.cpp, ico.png, splash.png,\n";
+    std::cout << "    pengawas.html, dan .github/workflows/main.yml\n";
     std::cout << "==========================================================\n\n";
 }
 
