@@ -1,0 +1,85 @@
+name: Build APK CBT-Pengawas (1-Step)
+
+on:
+  push:
+    branches: [ main, master ]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-apk:
+    name: Generate & Compile APK
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Siapkan alat (g++ & Python Pillow)
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq g++ python3-pil || true
+
+      - name: Compile & jalankan Generator C++
+        run: |
+          g++ -std=c++17 -O2 cbt_pengawas_apk_generator.cpp -o apk_gen
+          ./apk_gen --output android_project --no-workflow \
+            --app-name "CBT-Pengawas" \
+            --package "id.sch.sman1tamansari.cbtpengawas" \
+            --url "https://server-ujian-exambrow.tail37e962.ts.net/pengawas" \
+            --version-name "1.0.0" \
+            --version-code "1"
+
+      - name: Optimasi resolusi Ikon & Splash Screen
+        run: |
+          cd android_project
+          python3 prepare_assets.py .. || true
+
+      - name: Setup Java 17 (Temurin)
+        uses: actions/setup-java@v4
+        with:
+          distribution: 'temurin'
+          java-version: '17'
+
+      - name: Setup Android SDK
+        uses: android-actions/setup-android@v3
+
+      - name: Install Platform 34 & Build-Tools 34.0.0
+        run: |
+          yes | sdkmanager --licenses > /dev/null 2>&1 || true
+          sdkmanager "platforms;android-34" "build-tools;34.0.0"
+
+      - name: Setup Gradle 8.7
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+
+      - name: Compile APK Debug Siap Install
+        working-directory: android_project
+        run: |
+          gradle assembleDebug --no-daemon --stacktrace
+          cp app/build/outputs/apk/debug/app-debug.apk ../CBT-Pengawas-v1.0.0.apk
+          ls -lh ../CBT-Pengawas-v1.0.0.apk
+          sha256sum ../CBT-Pengawas-v1.0.0.apk
+
+      - name: Upload APK sebagai Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: CBT-Pengawas-APK
+          path: CBT-Pengawas-v1.0.0.apk
+          if-no-files-found: error
+
+      - name: Publikasi ke GitHub Releases (siap unduh di ponsel)
+        uses: softprops/action-gh-release@v2
+        continue-on-error: true
+        with:
+          tag_name: latest
+          name: "CBT-Pengawas v1.0.0"
+          body: |
+            APK **CBT-Pengawas** berhasil dibangun otomatis via GitHub Actions (1-Step C++ Generator).
+            - Server Target: `https://server-ujian-exambrow.tail37e962.ts.net/pengawas`
+            - Cache Lokal `pengawas.html` + Auto-Update saat terkoneksi
+            - Notifikasi & Getar untuk Pelanggaran, Token Baru, dan Ujian Akan Dimulai (dapat diatur di dalam aplikasi)
+          files: CBT-Pengawas-v1.0.0.apk
