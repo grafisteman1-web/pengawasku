@@ -2,7 +2,9 @@ name: Build APK CBT-Pengawas (1-Step)
 
 on:
 push:
-branches: [ main, master ]
+branches:
+- main
+- master
 workflow_dispatch:
 
 permissions:
